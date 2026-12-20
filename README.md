@@ -15,10 +15,10 @@ Written in Rust, distributed as a single-file binary with no external dependenci
 ### Features
 
 - **Binary Registers**: Registers are named using binary numbers.  
-- **Configurable Bit Width**: The program bit width can be set via preprocessor directives.  
+- **Configurable Bit Widths**: `data-width` and `addr-width` are independent and configurable via preprocessor directives.  
 - **Fixed-Length Instructions**: Each instruction has a fixed length.  
 - **Pure Binary Code**: Code consists entirely of 0s and 1s.  
-- **Preprocessor Directives**: `/00` and `/01` are used for custom characters and bit width.  
+- **Preprocessor Directives**: `/00`, `/01`, and `/10` are used for custom characters, data-width, and addr-width.  
 - **Memory Optimization**: Registers that have never been assigned or have been set to zero do not occupy memory.  
 - **Esolang Fun**: A language designed to challenge the difficulty of writing and provide fun.  
 
@@ -59,7 +59,7 @@ Precompiled executables are provided for the following platforms:
 - Linux (amd64)
 
 If your operating system is not listed, please try compiling manually.  
-Additionally, the repository provides installation and uninstallation scripts for Windows and macOS/Linux platforms.  
+Additionally, the repository provides installation and uninstallation scripts for Windows and Linux/macOS platforms.  
 
 ### Open Source License
 
@@ -85,10 +85,10 @@ Zonary 是一个基于二进制的极简整活编程语言，由 Kacefier 制作
 ### 特点
 
 - **二进制寄存器**：寄存器使用二进制数字命名。  
-- **可配置位宽**：可通过预处理语句设置程序位数。  
+- **可配置双位宽**：`data-width` 与 `addr-width` 相互独立，可通过预处理语句设置。  
 - **定长指令**：每条指令长度固定。  
 - **纯二进制代码**：代码全部由 0 和 1 组成。  
-- **预处理语句**：`/00` 和 `/01` 用于自定义字符和位宽。  
+- **预处理语句**：`/00`、`/01`、`/10` 用于自定义字符、data-width 和 addr-width。  
 - **内存优化**：从未赋值或被清零的寄存器不占用内存。  
 - **整活乐趣**：一门旨在挑战书写难度和带来乐趣的语言。  
 
@@ -129,7 +129,7 @@ Zonary 是一个基于二进制的极简整活编程语言，由 Kacefier 制作
 - Linux（amd64）
 
 如果没有你使用的操作系统，请尝试手动编译。  
-同时，仓库也提供 Windows 和 macOS/Linux 平台的安装与卸载脚本。  
+同时，仓库也提供 Windows 和 Linux/macOS 平台的安装与卸载脚本。  
 
 ### 开源许可证
 

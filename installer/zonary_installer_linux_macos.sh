@@ -5,7 +5,7 @@
 
 set -e
 
-VERSION="2.1.1"
+VERSION="2.2"
 BINARY_NAME="zonary"
 INSTALL_DIR="/usr/local/bin"
 

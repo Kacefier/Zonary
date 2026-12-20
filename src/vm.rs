@@ -1,4 +1,4 @@
-//! Zonary Interpreter - Made by Kacefier - Version 2.1.1 - Virtual Machine
+//! Zonary Interpreter - Made by Kacefier - Version 2.2 - Virtual Machine
 //!
 //! Copyright (C) 2026 Kacefier
 //!
@@ -19,56 +19,101 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 
 use anyhow::{anyhow, Result};
-use num_bigint::{BigUint, ToBigUint};
-use num_traits::{One, Zero};
+use num_bigint::BigUint;
+use num_traits::{One, ToPrimitive, Zero};
 
-pub const DEFAULT_BIT_WIDTH: u8 = 8;
+pub const DEFAULT_DATA_WIDTH: u8 = 8;
+pub const DEFAULT_ADDR_WIDTH: u8 = 8;
 
 #[derive(Debug, Clone)]
 pub enum Instruction {
-    Set { reg: u64, param: u64, mode: u8 },
-    Add { reg_a: u64, param: u64, mode: u8 },
-    Sub { reg_a: u64, param: u64, mode: u8 },
-    Jmp { param: u64, def: bool, use_register: bool },
-    Ifz { reg: u64, param: u64, mode: u8 },
-    Out { param: u64, mode1: u8, mode2: u8 },
-    Inp { reg: u64, mode: u8 },
-    Sys { param: u64, mode: u8 },
+    Set {
+        reg: BigUint,
+        param: BigUint,
+        mode: u8,
+    },
+    Add {
+        reg_a: BigUint,
+        param: BigUint,
+        mode: u8,
+    },
+    Sub {
+        reg_a: BigUint,
+        param: BigUint,
+        mode: u8,
+    },
+    Jmp {
+        param: BigUint,
+        def: bool,
+        use_register: bool,
+    },
+    Ifz {
+        reg: BigUint,
+        param: BigUint,
+        mode: u8,
+    },
+    Out {
+        param: BigUint,
+        mode1: u8,
+        mode2: u8,
+    },
+    Inp {
+        reg: BigUint,
+        mode: u8,
+    },
+    Sys {
+        param: BigUint,
+        mode1: u8,
+        mode2: u8,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepAction {
+    Next,
+    Jump,
+    Exit,
 }
 
 pub struct VM {
-    bit_width: u8,
-    registers: HashMap<u64, BigUint>,
+    data_width: u8,
+    registers: HashMap<BigUint, BigUint>,
     pc: usize,
     return_code: i32,
 }
 
 impl VM {
-    pub fn new(bit_width: u8) -> Self {
+    pub fn new(data_width: u8) -> Self {
         Self {
-            bit_width,
+            data_width,
             registers: HashMap::new(),
             pc: 0,
             return_code: 0,
         }
     }
 
-    pub fn execute(&mut self, instructions: &[Instruction], labels: &HashMap<u64, usize>) -> Result<()> {
+    pub fn execute(
+        &mut self,
+        instructions: &[Instruction],
+        labels: &HashMap<BigUint, usize>,
+    ) -> Result<()> {
         self.pc = 0;
         let mut exited = false;
 
         while self.pc < instructions.len() {
-            let instruction = &instructions[self.pc];
+            let action = self.execute_instruction(&instructions[self.pc], labels)?;
 
-            if self.execute_instruction(instruction, instructions, labels)? {
-                exited = true;
-                break;
+            match action {
+                StepAction::Next => self.pc += 1,
+                StepAction::Jump => {
+                }
+                StepAction::Exit => {
+                    exited = true;
+                    break;
+                }
             }
-
-            self.pc += 1;
         }
 
-        // Only print default return code if program didn't exit via SYS 0
         if !exited {
             let zeros = self.format_binary(&BigUint::zero());
             println!("\n---\n[Return Code: {}]", zeros);
@@ -80,119 +125,141 @@ impl VM {
     fn execute_instruction(
         &mut self,
         instruction: &Instruction,
-        _instructions: &[Instruction],
-        labels: &HashMap<u64, usize>,
-    ) -> Result<bool> {
+        labels: &HashMap<BigUint, usize>,
+    ) -> Result<StepAction> {
         match instruction {
             Instruction::Set { reg, param, mode } => {
                 let value = if *mode == 0 {
-                    self.to_biguint(*param)
+                    param.clone()
                 } else {
-                    self.get_register(*param)
+                    self.get_register(param)
                 };
-                self.set_register(*reg, value);
-                Ok(false)
+                self.set_register(reg.clone(), value);
+                Ok(StepAction::Next)
             }
+
             Instruction::Add { reg_a, param, mode } => {
-                let a = self.get_register(*reg_a);
+                let a = self.get_register(reg_a);
                 let b = if *mode == 0 {
-                    self.to_biguint(*param)
+                    param.clone()
                 } else {
-                    self.get_register(*param)
+                    self.get_register(param)
                 };
-                let result = a + b;
-                self.set_register(*reg_a, result);
-                Ok(false)
+                self.set_register(reg_a.clone(), a + b);
+                Ok(StepAction::Next)
             }
+
             Instruction::Sub { reg_a, param, mode } => {
-                let a = self.get_register(*reg_a);
+                let a = self.get_register(reg_a);
                 let b = if *mode == 0 {
-                    self.to_biguint(*param)
+                    param.clone()
                 } else {
-                    self.get_register(*param)
+                    self.get_register(param)
                 };
-                let max = self.get_max_value();
-                let result = if a < b {
-                    (max - b) + a + BigUint::one()
-                } else {
-                    a - b
-                };
-                self.set_register(*reg_a, result);
-                Ok(false)
+
+                let modulus = BigUint::one() << (self.data_width as u32);
+                let result = if a >= b { a - b } else { a + modulus - b };
+
+                self.set_register(reg_a.clone(), result);
+                Ok(StepAction::Next)
             }
-            Instruction::Jmp { param, def, use_register } => {
+
+            Instruction::Jmp {
+                param,
+                def,
+                use_register,
+            } => {
                 let label_num = if *use_register {
-                    self.get_register(*param).to_u64_digits().first().map(|&x| x).unwrap_or(0)
+                    self.get_register(param)
                 } else {
-                    *param
+                    param.clone()
                 };
 
                 if *def {
-                    Ok(false)
+                    // 标签定义指令：解析期已登记，运行时不跳转
+                    Ok(StepAction::Next)
+                } else if let Some(&target_pc) = labels.get(&label_num) {
+                    self.pc = target_pc;
+                    Ok(StepAction::Jump)
                 } else {
-                    if let Some(&target_pc) = labels.get(&label_num) {
-                        self.pc = target_pc;
-                        Ok(false)
-                    } else {
-                        eprintln!("Warning: Label {} not found, jumping ignored", label_num);
-                        Ok(false)
-                    }
+                    eprintln!("Warning: Label {} not found, jump ignored", label_num);
+                    Ok(StepAction::Next)
                 }
             }
+
             Instruction::Ifz { reg, param, mode } => {
-                let value = self.get_register(*reg);
+                let value = self.get_register(reg);
                 if value.is_zero() {
                     let label_num = if *mode == 0 {
-                        *param
+                        param.clone()
                     } else {
-                        self.get_register(*param).to_u64_digits().first().map(|&x| x).unwrap_or(0)
+                        self.get_register(param)
                     };
+
                     if let Some(&target_pc) = labels.get(&label_num) {
                         self.pc = target_pc;
+                        return Ok(StepAction::Jump);
                     } else {
-                        eprintln!("Warning: Label {} not found, jumping ignored", label_num);
+                        eprintln!("Warning: Label {} not found, jump ignored", label_num);
                     }
                 }
-                Ok(false)
+                Ok(StepAction::Next)
             }
-            Instruction::Out { param, mode1, mode2 } => {
+
+            Instruction::Out {
+                param,
+                mode1,
+                mode2,
+            } => {
                 let value = if *mode2 == 0 {
-                    self.to_biguint(*param)
+                    param.clone()
                 } else {
-                    self.get_register(*param)
+                    self.get_register(param)
                 };
                 self.output_value(&value, *mode1)?;
-                Ok(false)
+                Ok(StepAction::Next)
             }
+
             Instruction::Inp { reg, mode } => {
                 let value = self.read_input(*mode)?;
-                self.set_register(*reg, value);
-                Ok(false)
+                self.set_register(reg.clone(), value);
+                Ok(StepAction::Next)
             }
-            Instruction::Sys { param, mode } => {
-                if *mode == 0 {
-                    // Terminate program and print return code
-                    self.return_code = *param as i32;
-                    let code = self.to_biguint(*param);
-                    println!("\n---\n[Return Code: {}]", self.format_binary(&code));
-                    Ok(true)
+
+            Instruction::Sys {
+                param,
+                mode1,
+                mode2,
+            } => {
+                let value = if *mode2 == 0 {
+                    param.clone()
                 } else {
-                    // Delay execution
-                    let ms = *param;
+                    self.get_register(param)
+                };
+
+                if *mode1 == 0 {
+                    self.return_code = value.to_u64().unwrap_or(0) as i32;
+                    println!("\n---\n[Return Code: {}]", self.format_binary(&value));
+                    Ok(StepAction::Exit)
+                } else {
+                    let ms = value.to_u64().unwrap_or(u64::MAX);
                     if ms > 0 {
                         std::thread::sleep(std::time::Duration::from_millis(ms));
                     }
-                    Ok(false)
+                    Ok(StepAction::Next)
                 }
             }
         }
     }
 
-    fn get_register(&self, reg: u64) -> BigUint {
-        self.registers.get(&reg).cloned().unwrap_or(BigUint::zero())
+    fn get_register(&self, reg: &BigUint) -> BigUint {
+        self.registers
+        .get(reg)
+        .cloned()
+        .unwrap_or_else(BigUint::zero)
     }
 
-    fn set_register(&mut self, reg: u64, value: BigUint) {
+    fn set_register(&mut self, reg: BigUint, value: BigUint) {
         let masked = self.truncate(value);
         if masked.is_zero() {
             self.registers.remove(&reg);
@@ -202,29 +269,18 @@ impl VM {
     }
 
     fn get_max_value(&self) -> BigUint {
-        if self.bit_width == 0 {
-            return BigUint::zero();
-        }
-        (BigUint::one() << (self.bit_width as usize)) - BigUint::one()
+        (BigUint::one() << (self.data_width as u32)) - BigUint::one()
     }
 
     fn truncate(&self, value: BigUint) -> BigUint {
-        let max = self.get_max_value();
-        if value > max {
-            value & max
-        } else {
-            value
-        }
-    }
-
-    fn to_biguint(&self, value: u64) -> BigUint {
-        value.to_biguint().unwrap_or(BigUint::zero())
+        value & self.get_max_value()
     }
 
     fn format_binary(&self, value: &BigUint) -> String {
-        let bits = self.bit_width as usize;
+        let bits = self.data_width as usize;
         let val = self.truncate(value.clone());
         let bin_str = val.to_str_radix(2);
+
         if bin_str.len() < bits {
             format!("{:0>width$}", bin_str, width = bits)
         } else {
@@ -234,6 +290,7 @@ impl VM {
 
     fn output_value(&self, value: &BigUint, mode: u8) -> Result<()> {
         let val = self.truncate(value.clone());
+
         match mode {
             0 => {
                 print!("{}", self.format_binary(&val));
@@ -242,8 +299,9 @@ impl VM {
                 print!("{}", val);
             }
             2 => {
-                let digits = (self.bit_width as usize + 3) / 4;
+                let digits = (self.data_width as usize + 3) / 4;
                 let hex_str = val.to_str_radix(16).to_uppercase();
+
                 if hex_str.len() < digits {
                     print!("{:0>width$}", hex_str, width = digits);
                 } else {
@@ -251,15 +309,26 @@ impl VM {
                 }
             }
             3 => {
-                let val_u64 = val.to_u64_digits().first().map(|&x| x).unwrap_or(0);
-                if (32..=126).contains(&val_u64) {
-                    print!("{}", val_u64 as u8 as char);
+                let in_range = val
+                .to_u64()
+                .map(|u| (32..=126).contains(&u))
+                .unwrap_or(false);
+
+                if in_range {
+                    let u = val.to_u64().unwrap();
+                    print!("{}", u as u8 as char);
                 } else {
-                    print!("\\x{:02X}", val_u64 & 0xFF);
+                    let low = val
+                    .to_u64_digits()
+                    .first()
+                    .copied()
+                    .unwrap_or(0) as u8;
+                    print!("\\x{:02X}", low);
                 }
             }
             _ => return Err(anyhow!("Invalid output mode: {}", mode)),
         }
+
         io::stdout().flush()?;
         Ok(())
     }
@@ -273,31 +342,25 @@ impl VM {
             return Ok(BigUint::zero());
         }
 
+        let max = self.get_max_value();
+
         let result = match mode {
             0 => {
-                if buffer.chars().all(|c| c == '0' || c == '1') {
-                    let bits = self.bit_width as usize;
-                    if buffer.len() == bits {
-                        BigUint::parse_bytes(buffer.as_bytes(), 2)
-                        .unwrap_or(BigUint::zero())
-                    } else {
-                        BigUint::zero()
-                    }
+                let bits = self.data_width as usize;
+                if buffer.len() == bits && buffer.chars().all(|c| c == '0' || c == '1')
+                {
+                    BigUint::parse_bytes(buffer.as_bytes(), 2)
+                    .unwrap_or_else(BigUint::zero)
                 } else {
                     BigUint::zero()
                 }
             }
             1 => {
-                BigUint::parse_bytes(buffer.as_bytes(), 10)
-                .unwrap_or(BigUint::zero())
-            }
-            2 => {
-                let expected_digits = (self.bit_width as usize + 3) / 4;
-                let clean = buffer.trim_start_matches('0');
-                if clean.is_empty() || clean.len() <= expected_digits {
-                    if buffer.chars().all(|c| c.is_ascii_hexdigit()) {
-                        BigUint::parse_bytes(buffer.as_bytes(), 16)
-                        .unwrap_or(BigUint::zero())
+                if buffer.chars().all(|c| c.is_ascii_digit()) {
+                    let v = BigUint::parse_bytes(buffer.as_bytes(), 10)
+                    .unwrap_or_else(BigUint::zero);
+                    if v <= max {
+                        v
                     } else {
                         BigUint::zero()
                     }
@@ -305,10 +368,40 @@ impl VM {
                     BigUint::zero()
                 }
             }
+            2 => {
+                let expected = (self.data_width as usize + 3) / 4;
+
+                if !buffer.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return Ok(BigUint::zero());
+                }
+
+                let mut s = buffer.to_string();
+
+                if s.len() > expected {
+                    eprintln!(
+                        "Warning: Hex input exceeds expected {} digits, excess high bits discarded",
+                        expected
+                    );
+                    s = s[s.len() - expected..].to_string();
+                } else if s.len() < expected {
+                    s = format!("{:0>width$}", s, width = expected);
+                }
+
+                let v = BigUint::parse_bytes(s.as_bytes(), 16)
+                .unwrap_or_else(BigUint::zero);
+
+                if v > max {
+                    eprintln!(
+                        "Warning: Hex input exceeds data-width, excess high bits discarded"
+                    );
+                    v & self.get_max_value()
+                } else {
+                    v
+                }
+            }
             3 => {
                 if let Some(c) = buffer.chars().next() {
-                    let code = c as u64;
-                    code.to_biguint().unwrap_or(BigUint::zero())
+                    BigUint::from(c as u32)
                 } else {
                     BigUint::zero()
                 }

@@ -1,4 +1,4 @@
-//! Zonary Interpreter - Made by Kacefier - Version 2.1.1 - Main
+//! Zonary Interpreter - Made by Kacefier - Version 2.2 - Main
 //!
 //! Copyright (C) 2026 Kacefier
 //!
@@ -26,7 +26,7 @@ use std::io::{self, Write};
 use anyhow::Result;
 use interpreter::Interpreter;
 
-const VERSION: &str = "2.1.1";
+const VERSION: &str = "2.2";
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().collect();

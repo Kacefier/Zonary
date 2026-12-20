@@ -1,0 +1,242 @@
+Zonary Programming Language Specification
+Version 2.2
+Author: Kacefier
+Email: kacefier@zohomail.com
+GitHub: https://github.com/Kacefier/Zonary
+
+Copyright © 2026 Kacefier
+This specification is part of the Zonary project and is licensed under the GNU General Public License v3.0. See https://www.gnu.org/licenses/ for the full license text.
+
+I. Introduction
+
+Zonary is a minimalist, binary-based esoteric programming language (esolang) designed for educational and recreational purposes. It is not intended for production use.
+
+The language operates on binary instructions and registers named by binary numbers of addr-width bits. All register values are unsigned integers of data-width bits, and all arithmetic results are truncated modulo 2^data-width.
+
+II. General Syntax
+
+1. Source files use the .zonary extension.
+2. The interpreter ignores all spaces, tabs, and newlines.
+3. Comments are enclosed in angle brackets: < comment > and may span multiple lines.
+4. All instructions and preprocessor directives are composed of binary digits (0 and 1) unless custom characters are defined via preprocessor directives.
+
+III. Width Parameters and Registers
+
+1. Width Parameters
+
+Zonary uses two independent width parameters:
+- data-width (default: 8): the number of bits used for immediate values, register values, arithmetic results, and label numbers.
+- addr-width (default: 8): the number of bits used for register names.
+
+Both are set via preprocessor directives (see Section IV). They are independent: changing one does not affect the other.
+All arithmetic results are automatically truncated modulo 2^data-width.
+
+Legal ranges:
+- data-width: 2 to 255 (values below 2 are an error).
+- addr-width: 1 to 255 (values below 1 are an error).
+
+2. Registers
+
+Registers are named by binary numbers of the current addr-width.
+Example (addr-width = 8): registers range from 00000000 to 11111111.
+Total registers: 2^addr-width.
+Each register stores a value of data-width bits. Reading an unassigned or cleared register returns 0, regardless of data-width.
+
+3. Memory Optimization
+
+Registers are lazily allocated:
+(1) A register that has never been assigned a value does not occupy memory.
+(2) A register assigned a value of 0 is freed from memory (treated as unassigned).
+(3) Reading an unassigned or cleared register returns 0 (no error).
+
+4. Width Change Semantics
+
+When data-width is changed by a directive:
+- Registers already assigned values are truncated to the new data-width (high bits discarded).
+- If the new data-width is larger, existing values are zero-extended. When addr-width is changed by a directive:
+- Registers whose address no longer fits in the new addr-width are discarded (treated as unassigned).
+- If the new addr-width is larger, existing registers keep their addresses and values; the additional address space is unassigned.
+
+Width directives must appear before any instruction that depends on the new width. The parser enforces this: a directive that appears after a width-dependent instruction is an error.
+
+IV. Preprocessor Directives
+
+Preprocessor directives are prefixed with / and are processed before the main program execution. They are independent of the runtime environment and are not affected by program state.
+
+1. Directive /00
+
+Format: /00 <char0> <char1>
+Description: Replaces default binary characters 0 and 1 with custom ASCII characters. Each parameter is an 8-bit binary ASCII code.
+Example: /00 00101110 00101101 uses "." for 0 and "-" for 1.
+Notice: Custom characters cannot be <, >, /, 0, 1, or identical to each other.
+Fixed length: 18 bits.
+
+2. Directive /01
+
+Format: /01 <data-width>
+Description: Sets the program data-width. Parameter is an 8-bit binary value.
+Example: /01 00001000 sets data-width to 8 (default).
+Notice: Must appear before any instruction that depends on data-width (immediate values, register values, label numbers). Violation is an error.
+Fixed length: 10 bits.
+
+3. Directive /10
+
+Format: /10 <addr-width>
+Description: Sets the program addr-width. Parameter is an 8-bit binary value.
+Example: /10 00000100 sets addr-width to 4 (16 registers).
+Notice: Must appear before any instruction that references a register. Violation is an error.
+Fixed length: 10 bits.
+
+4. Directive /11
+
+Description: Reserved for future use. No effect in this version.
+
+V. Instruction Set
+
+Each instruction has a fixed binary length and consists of an opcode followed by parameters. In the length formulas below, A = addr-width, D = data-width and M = max(A, D). In mixed-mode instructions, parameter is M bits: immediate/label uses low D bits, register number uses low A bits; high bits ignored.
+
+1. Opcode 000 - SET
+
+Format: 000 <register:A> <parameter:M> <mode:1>
+Length: 4 + A + M bits
+Description: Assigns a value to register.
+
+mode (1 bit):
+0: Parameter is an immediate value; assign directly.
+1: Parameter is a register number; copy value from that register.
+
+2. Opcode 001 - ADD
+
+Format: 001 <register:A> <parameter:M> <mode:1>
+Length: 4 + A + M bits
+Description: Adds a value to register, stores result in register.
+
+mode (1 bit):
+0: Add immediate value.
+1: Add value from register.
+
+Notice: Result is automatically truncated modulo 2^data-width.
+
+3. Opcode 010 - SUB
+
+Format: 010 <register:A> <parameter:M> <mode:1>
+Length: 4 + A + M bits
+Description: Subtracts a value from register, stores result in register.
+
+mode (1 bit):
+0: Subtract immediate value.
+1: Subtract value from register.
+
+Notice: Result is automatically truncated modulo 2^data-width.
+
+4. Opcode 011 - JMP
+
+Format: 011 <parameter:M> <mode1:1> <mode2:1>
+Length: 5 + M bits
+Description: Unconditionally jumps to a specified label, or defines a new label.
+
+mode1 (1 bit):
+0: Jump to label.
+1: Define label (points to next instruction).
+
+mode2 (1 bit):
+0: Parameter is immediate label number.
+1: Parameter is register containing label number.
+
+Notice: If the target label does not exist, a warning is issued and the jump is ignored; execution continues with the next instruction. If a label number is redefined, an error is reported and the program terminates.
+
+5. Opcode 100 - IFZ
+
+Format: 100 <register:A> <parameter:M> <mode:1>
+Length: 4 + A + M bits
+Description: If the specified register value is 0, jumps to the specified label.
+
+mode (1 bit):
+0: Parameter is immediate label number.
+1: Parameter is register containing label number.
+
+Notice: If the register value is not 0, execution continues with the next instruction. If the label does not exist, a warning is issued and the jump is ignored.
+
+6. Opcode 101 - OUT
+
+Format: 101 <parameter:M> <mode1:2> <mode2:1>
+Length: 6 + M bits
+Description: Outputs a value. Does not automatically append a newline.
+
+mode1 (2 bits) - Output format:
+00: Binary (fixed data-width digits).
+01: Decimal.
+10: Hexadecimal (uppercase, fixed to ceil(data-width/4) digits; if data-width is not a multiple of 4, the leading digit is masked to the remaining bits).
+11: ASCII character (displays character if value is 32~126, otherwise shows \xXX escape sequence).
+
+mode2 (1 bit):
+0: Parameter is immediate value.
+1: Parameter is register; output its value.
+
+7. Opcode 110 - INP
+
+Format: 110 <register:A> <mode:2>
+Length: 5 + A bits
+Description: Reads data from standard input and stores it in the specified register. Leading whitespace (spaces, newlines, etc.) is skipped.
+
+mode (2 bits) - Input format:
+00: Binary (fixed data-width digits).
+01: Decimal (0 to 2^data-width - 1).
+10: Hexadecimal (case-insensitive, fixed to ceil(data-width/4) digits; if data-width is not a multiple of 4, excess high bits are discarded with a warning).
+11: Single ASCII character; stores its ASCII code.
+
+Notice: If input is malformed or empty, the register is set to 0.
+
+8. Opcode 111 - SYS
+
+Format: 111 <parameter:M> <mode1:1> <mode2:1>
+Length: 5 + M bits
+Description: Performs a system function.
+
+mode1 (1 bit):
+0: Terminate program; output the parameter value as the return code in binary (fixed data-width digits).
+1: Delay execution; parameter specifies milliseconds to delay (0 to 2^data-width - 1 ms).
+
+mode2 (1 bit):
+0: Parameter is immediate value.
+1: Parameter is register containing the value (return code or delay).
+
+Notice: If the program runs through all instructions without encountering SYS 0, it terminates with a default return code of all zeros (0).
+
+VI. Execution Model
+
+1. Programs execute sequentially from the first instruction.
+2. Jumps and labels are resolved at runtime.
+3. Preprocessor directives are processed before execution.
+4. If execution reaches the end of the program without a SYS 0, it terminates with return code 0.
+
+VII. Error and Warning Handling
+
+1. Error
+
+Triggered when a fatal problem is encountered during parsing or execution. The program terminates immediately and outputs an error message. Includes but is not limited to:
+(1) Preprocessor directive parameter errors (e.g., invalid /00 parameters, /01 data-width less than 2, /10 addr-width less than 1).
+(2) Binary code format errors (e.g., incomplete instructions, unknown opcodes, invalid characters).
+(3) Duplicate label definitions.
+(4) A width directive appearing after an instruction that depends on the new width.
+(5) A register reference whose address does not fit in the current addr-width.
+
+2. Warning
+
+Triggered when a non-fatal problem is encountered. A warning message is output but execution continues. Includes but is not limited to:
+(1) JMP or IFZ jumping to a non-existent label.
+(2) Extra trailing bits in the code (ignored).
+(3) Hexadecimal input/output with data-width not a multiple of 4 (excess bits discarded).
+
+3. Silent Fallback
+
+When an exception is encountered, the program automatically applies default handling without outputting any information. Includes but is not limited to:
+(1) When reading an unassigned or cleared register, the value 0 is returned.
+(2) When INP input is malformed or empty, the register is set to 0.
+
+VIII. Etymology
+
+The name Zonary is derived from:
+Zero + One + Binary = Zonary
+
+The End - Kacefier

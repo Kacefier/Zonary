@@ -1,4 +1,4 @@
-//! Zonary Interpreter - Made by Kacefier - Version 2.1.1 - Core interpreter logic
+//! Zonary Interpreter - Made by Kacefier - Version 2.2 - Core interpreter logic
 //!
 //! Copyright (C) 2026 Kacefier
 //!
@@ -18,22 +18,26 @@
 use std::collections::HashMap;
 
 use anyhow::{anyhow, Result};
+use num_bigint::BigUint;
+use num_traits::{One, Zero};
 
 use crate::preprocessor::PreprocessorDirective;
-use crate::vm::{Instruction, VM, DEFAULT_BIT_WIDTH};
+use crate::vm::{Instruction, VM, DEFAULT_ADDR_WIDTH, DEFAULT_DATA_WIDTH};
 
 pub struct Interpreter {
-    bit_width: u8,
+    data_width: u8,
+    addr_width: u8,
     char_zero: char,
     char_one: char,
-    labels: HashMap<u64, usize>,
+    labels: HashMap<BigUint, usize>,
     instructions: Vec<Instruction>,
 }
 
 impl Interpreter {
     pub fn new() -> Self {
         Self {
-            bit_width: DEFAULT_BIT_WIDTH,
+            data_width: DEFAULT_DATA_WIDTH,
+            addr_width: DEFAULT_ADDR_WIDTH,
             char_zero: '0',
             char_one: '1',
             labels: HashMap::new(),
@@ -42,72 +46,46 @@ impl Interpreter {
     }
 
     pub fn run(&mut self, source: &str) -> Result<i32> {
-        // Reset interpreter state
-        self.bit_width = DEFAULT_BIT_WIDTH;
+        self.data_width = DEFAULT_DATA_WIDTH;
+        self.addr_width = DEFAULT_ADDR_WIDTH;
         self.char_zero = '0';
         self.char_one = '1';
         self.labels.clear();
         self.instructions.clear();
 
-        // Phase 1: Extract and execute preprocessor directives
         let (source_without_directives, directives) = self.extract_directives(source)?;
 
         for directive in &directives {
             self.execute_directive(directive)?;
         }
 
-        // Phase 2: Clean the source (remove comments, whitespace, convert custom chars)
-        let cleaned_source = self.clean_source(&source_without_directives);
+        let cleaned_source = self.clean_source(&source_without_directives)?;
 
-        // Phase 3: Parse the cleaned binary string into instructions
         let (instructions, label_defs) = self.parse_binary(&cleaned_source)?;
         self.instructions = instructions;
         self.labels = label_defs;
 
-        // Phase 4: Execute
-        let mut vm = VM::new(self.bit_width);
+        let mut vm = VM::new(self.data_width);
         vm.execute(&self.instructions, &self.labels)?;
 
         Ok(vm.get_return_code())
     }
 
-    // Extract preprocessor directives from source code
-    // Directives start with '/' and are removed from the main code
-    fn extract_directives(&self, source: &str) -> Result<(String, Vec<PreprocessorDirective>)> {
+    fn extract_directives(
+        &self,
+        source: &str,
+    ) -> Result<(String, Vec<PreprocessorDirective>)> {
+        let chars: Vec<char> = source.chars().collect();
         let mut result = String::new();
         let mut directives = Vec::new();
-        let chars: Vec<char> = source.chars().collect();
-        let mut i = 0;
+        let mut i = 0usize;
+        let mut seen_code = false;
 
         while i < chars.len() {
-            // Check for preprocessor directive
-            if chars[i] == '/' && i + 1 < chars.len() && chars[i + 1].is_ascii_digit() {
-                let start = i;
-                let mut j = i + 1;
-                // Collect the entire directive including parameters
-                while j < chars.len()
-                    && (chars[j].is_ascii_digit()
-                    || chars[j] == ' '
-                    || chars[j] == '0'
-                    || chars[j] == '1')
-                    {
-                        j += 1;
-                    }
-                    let directive_str: String = chars[start..j].iter().collect();
-                if let Ok(directive) = PreprocessorDirective::parse(&directive_str) {
-                    directives.push(directive);
-                    i = j;
-                    continue;
-                }
-                // If not a valid directive, treat as normal code
-                result.push(chars[i]);
-                i += 1;
-                continue;
-            }
+            let ch = chars[i];
 
-            // Skip comments < comment content >
-            if chars[i] == '<' {
-                let mut depth = 1;
+            if ch == '<' {
+                let mut depth = 1usize;
                 i += 1;
                 while i < chars.len() && depth > 0 {
                     if chars[i] == '<' {
@@ -120,11 +98,154 @@ impl Interpreter {
                 continue;
             }
 
-            result.push(chars[i]);
+            if ch == '/' {
+                let looks_like_directive = i + 2 < chars.len()
+                && (chars[i + 1] == '0' || chars[i + 1] == '1')
+                && (chars[i + 2] == '0' || chars[i + 2] == '1');
+
+                if looks_like_directive {
+                    let (dir, end) = self.parse_directive_at(&chars, i)?;
+
+                    match &dir {
+                        PreprocessorDirective::SetDataWidth(_)
+                        | PreprocessorDirective::SetAddrWidth(_) => {
+                            if seen_code {
+                                return Err(anyhow!(
+                                    "Width directive must appear before any instruction that depends on the new width"
+                                ));
+                            }
+                        }
+                        _ => {}
+                    }
+
+                    directives.push(dir);
+                    i = end;
+                    continue;
+                }
+
+                result.push(ch);
+                seen_code = true;
+                i += 1;
+                continue;
+            }
+
+            if ch.is_whitespace() {
+                result.push(ch);
+                i += 1;
+                continue;
+            }
+
+            result.push(ch);
+            seen_code = true;
             i += 1;
         }
 
         Ok((result, directives))
+    }
+
+    fn parse_directive_at(
+        &self,
+        chars: &[char],
+        start: usize,
+    ) -> Result<(PreprocessorDirective, usize)> {
+        let kind = format!("{}{}{}", chars[start], chars[start + 1], chars[start + 2]);
+
+        match kind.as_str() {
+            "/00" => {
+                let (bits, end) = Self::read_bits_ignoring_spaces(chars, start + 3, 16)
+                .ok_or_else(|| anyhow!("Invalid /00 directive parameters"))?;
+
+                let c0 = Self::bits_to_u8(&bits[0..8])?;
+                let c1 = Self::bits_to_u8(&bits[8..16])?;
+                let ch0 = Self::u8_to_ascii_char(c0)?;
+                let ch1 = Self::u8_to_ascii_char(c1)?;
+
+                if ch0 == ch1 {
+                    return Err(anyhow!("Custom characters cannot be identical"));
+                }
+
+                let reserved = ['<', '>', '/', '0', '1'];
+                if reserved.contains(&ch0) || reserved.contains(&ch1) {
+                    return Err(anyhow!(
+                        "Custom characters cannot be <, >, /, 0, or 1"
+                    ));
+                }
+
+                if ch0.is_whitespace() || ch1.is_whitespace() {
+                    return Err(anyhow!("Custom characters cannot be whitespace"));
+                }
+
+                Ok((PreprocessorDirective::ReplaceChars(ch0, ch1), end))
+            }
+            "/01" => {
+                let (bits, end) = Self::read_bits_ignoring_spaces(chars, start + 3, 8)
+                .ok_or_else(|| anyhow!("Invalid /01 directive parameter"))?;
+                let width = Self::bits_to_u8(&bits)?;
+                if width < 2 {
+                    return Err(anyhow!("data-width must be at least 2"));
+                }
+                Ok((PreprocessorDirective::SetDataWidth(width), end))
+            }
+            "/10" => {
+                let (bits, end) = Self::read_bits_ignoring_spaces(chars, start + 3, 8)
+                .ok_or_else(|| anyhow!("Invalid /10 directive parameter"))?;
+                let width = Self::bits_to_u8(&bits)?;
+                if width < 1 {
+                    return Err(anyhow!("addr-width must be at least 1"));
+                }
+                Ok((PreprocessorDirective::SetAddrWidth(width), end))
+            }
+            "/11" => Ok((PreprocessorDirective::Reserved, start + 3)),
+            _ => Err(anyhow!("Unknown preprocessor directive: {}", kind)),
+        }
+    }
+
+    fn read_bits_ignoring_spaces(
+        chars: &[char],
+        start: usize,
+        count: usize,
+    ) -> Option<(Vec<u8>, usize)> {
+        let mut bits = Vec::with_capacity(count);
+        let mut i = start;
+
+        while bits.len() < count && i < chars.len() {
+            let ch = chars[i];
+            if ch.is_whitespace() {
+                i += 1;
+                continue;
+            }
+            if ch == '0' || ch == '1' {
+                bits.push(if ch == '1' { 1 } else { 0 });
+                i += 1;
+            } else {
+                return None;
+            }
+        }
+
+        if bits.len() == count {
+            Some((bits, i))
+        } else {
+            None
+        }
+    }
+
+    fn bits_to_u8(bits: &[u8]) -> Result<u8> {
+        if bits.len() != 8 {
+            return Err(anyhow!("Expected exactly 8 bits"));
+        }
+        let mut v = 0u8;
+        for &b in bits {
+            v = (v << 1) | b;
+        }
+        Ok(v)
+    }
+
+    fn u8_to_ascii_char(v: u8) -> Result<char> {
+        if (32..=126).contains(&v) {
+            Ok(v as char)
+        } else {
+            Err(anyhow!("ASCII character code must be between 32 and 126"))
+        }
     }
 
     fn execute_directive(&mut self, directive: &PreprocessorDirective) -> Result<()> {
@@ -134,73 +255,57 @@ impl Interpreter {
                 self.char_one = *one;
                 Ok(())
             }
-            PreprocessorDirective::SetBitWidth(width) => {
+            PreprocessorDirective::SetDataWidth(width) => {
                 if *width < 2 {
-                    return Err(anyhow!("Bit width must be at least 2"));
+                    return Err(anyhow!("data-width must be at least 2"));
                 }
-                self.bit_width = *width;
+                self.data_width = *width;
+                Ok(())
+            }
+            PreprocessorDirective::SetAddrWidth(width) => {
+                if *width < 1 {
+                    return Err(anyhow!("addr-width must be at least 1"));
+                }
+                self.addr_width = *width;
                 Ok(())
             }
             PreprocessorDirective::Reserved => Ok(()),
         }
     }
 
-    // Clean source: remove comments, whitespace, convert custom chars to 0/1
-    fn clean_source(&self, source: &str) -> String {
+    fn clean_source(&self, source: &str) -> Result<String> {
         let mut result = String::new();
-        let chars: Vec<char> = source.chars().collect();
-        let mut i = 0;
 
-        while i < chars.len() {
-            let ch = chars[i];
-
-            // Skip comments delimited by < and >
-            if ch == '<' {
-                let mut depth = 1;
-                i += 1;
-                while i < chars.len() && depth > 0 {
-                    if chars[i] == '<' {
-                        depth += 1;
-                    } else if chars[i] == '>' {
-                        depth -= 1;
-                    }
-                    i += 1;
-                }
-                continue;
-            }
-
-            // Skip whitespace
+        for ch in source.chars() {
             if ch.is_whitespace() {
-                i += 1;
                 continue;
             }
-
-            // Convert custom characters to 0/1, or keep 0/1 as-is
             if ch == self.char_zero {
                 result.push('0');
             } else if ch == self.char_one {
                 result.push('1');
-            } else if ch == '0' || ch == '1' {
-                result.push(ch);
+            } else {
+                return Err(anyhow!("Invalid character '{}' in source", ch));
             }
-            // Skip any other characters (they are comments or invalid)
-
-            i += 1;
         }
 
-        result
+        Ok(result)
     }
 
-    // Parse cleaned binary string into instructions
-    fn parse_binary(&mut self, binary: &str) -> Result<(Vec<Instruction>, HashMap<u64, usize>)> {
+    fn parse_binary(
+        &mut self,
+        binary: &str,
+    ) -> Result<(Vec<Instruction>, HashMap<BigUint, usize>)> {
         let mut instructions = Vec::new();
         let mut labels = HashMap::new();
         let chars: Vec<char> = binary.chars().collect();
-        let mut i = 0;
-        let bw = self.bit_width as usize;
+        let mut i = 0usize;
+
+        let a = self.addr_width as usize;
+        let d = self.data_width as usize;
+        let m = a.max(d);
 
         while i < chars.len() {
-            // Need at least 3 bits for opcode
             if i + 3 > chars.len() {
                 if i < chars.len() {
                     eprintln!("Warning: {} leftover bits ignored", chars.len() - i);
@@ -208,71 +313,82 @@ impl Interpreter {
                 break;
             }
 
-            // Read opcode (3 bits)
-            let opcode = self.read_bits(&chars, &mut i, 3)?;
+            let opcode = self.read_bits_small(&chars, &mut i, 3)?;
 
             match opcode {
+                // SET: 000 <register:A> <parameter:M> <mode:1>
                 0 => {
-                    // SET: 000 register parameter mode
-                    // Length: 3 + bw + bw + 1
-                    if i + bw + bw + 1 > chars.len() {
-                        return Err(anyhow!("Incomplete SET instruction at bit {}", i));
-                    }
-                    let reg = self.read_bits(&chars, &mut i, bw)?;
-                    let param = self.read_bits(&chars, &mut i, bw)?;
-                    let mode = self.read_bits(&chars, &mut i, 1)?;
-                    instructions.push(Instruction::Set {
-                        reg,
-                        param,
-                        mode: mode as u8,
-                    });
+                    let reg = self.read_bits_big(&chars, &mut i, a)?;
+                    let param_raw = self.read_bits_big(&chars, &mut i, m)?;
+                    let mode = self.read_bits_small(&chars, &mut i, 1)?;
+                    let param = if mode == 0 {
+                        mask_low(param_raw, d)
+                    } else {
+                        mask_low(param_raw, a)
+                    };
+                    instructions.push(Instruction::Set { reg, param, mode });
                 }
+
+                // ADD: 001 <registerA:A> <parameter:M> <mode:1>
                 1 => {
-                    // ADD: 001 registerA parameter mode
-                    if i + bw + bw + 1 > chars.len() {
-                        return Err(anyhow!("Incomplete ADD instruction at bit {}", i));
-                    }
-                    let reg_a = self.read_bits(&chars, &mut i, bw)?;
-                    let param = self.read_bits(&chars, &mut i, bw)?;
-                    let mode = self.read_bits(&chars, &mut i, 1)?;
+                    let reg_a = self.read_bits_big(&chars, &mut i, a)?;
+                    let param_raw = self.read_bits_big(&chars, &mut i, m)?;
+                    let mode = self.read_bits_small(&chars, &mut i, 1)?;
+                    let param = if mode == 0 {
+                        mask_low(param_raw, d)
+                    } else {
+                        mask_low(param_raw, a)
+                    };
                     instructions.push(Instruction::Add {
                         reg_a,
                         param,
-                        mode: mode as u8,
+                        mode,
                     });
                 }
+
+                // SUB: 010 <registerA:A> <parameter:M> <mode:1>
                 2 => {
-                    // SUB: 010 registerA parameter mode
-                    if i + bw + bw + 1 > chars.len() {
-                        return Err(anyhow!("Incomplete SUB instruction at bit {}", i));
-                    }
-                    let reg_a = self.read_bits(&chars, &mut i, bw)?;
-                    let param = self.read_bits(&chars, &mut i, bw)?;
-                    let mode = self.read_bits(&chars, &mut i, 1)?;
+                    let reg_a = self.read_bits_big(&chars, &mut i, a)?;
+                    let param_raw = self.read_bits_big(&chars, &mut i, m)?;
+                    let mode = self.read_bits_small(&chars, &mut i, 1)?;
+                    let param = if mode == 0 {
+                        mask_low(param_raw, d)
+                    } else {
+                        mask_low(param_raw, a)
+                    };
                     instructions.push(Instruction::Sub {
                         reg_a,
                         param,
-                        mode: mode as u8,
+                        mode,
                     });
                 }
 
+                // JMP: 011 <parameter:M> <mode1:1> <mode2:1>
                 3 => {
-                    // JMP: 011 parameter mode1 mode2
-                    if i + bw + 1 + 1 > chars.len() {
-                        return Err(anyhow!("Incomplete JMP instruction at bit {}", i));
-                    }
-                    let param = self.read_bits(&chars, &mut i, bw)?;
-                    let mode1 = self.read_bits(&chars, &mut i, 1)?;
-                    let mode2 = self.read_bits(&chars, &mut i, 1)?;
+                    let param_raw = self.read_bits_big(&chars, &mut i, m)?;
+                    let mode1 = self.read_bits_small(&chars, &mut i, 1)?;
+                    let mode2 = self.read_bits_small(&chars, &mut i, 1)?;
+
                     let def = mode1 == 1;
                     let use_register = mode2 == 1;
 
-                    // Record label definition
+                    if def && use_register {
+                        return Err(anyhow!(
+                            "Cannot define a label with a register parameter"
+                        ));
+                    }
+
+                    let param = if use_register {
+                        mask_low(param_raw, a)
+                    } else {
+                        mask_low(param_raw, d)
+                    };
+
                     if def {
                         if labels.contains_key(&param) {
                             return Err(anyhow!("Label {} already defined", param));
                         }
-                        labels.insert(param, instructions.len());
+                        labels.insert(param.clone(), instructions.len() + 1);
                     }
 
                     instructions.push(Instruction::Jmp {
@@ -282,79 +398,87 @@ impl Interpreter {
                     });
                 }
 
+                // IFZ: 100 <register:A> <parameter:M> <mode:1>
                 4 => {
-                    // IFZ: 100 register parameter mode
-                    if i + bw + bw + 1 > chars.len() {
-                        return Err(anyhow!("Incomplete IFZ instruction at bit {}", i));
-                    }
-                    let reg = self.read_bits(&chars, &mut i, bw)?;
-                    let param = self.read_bits(&chars, &mut i, bw)?;
-                    let mode = self.read_bits(&chars, &mut i, 1)?;
-                    instructions.push(Instruction::Ifz {
-                        reg,
-                        param,
-                        mode: mode as u8,
-                    });
+                    let reg = self.read_bits_big(&chars, &mut i, a)?;
+                    let param_raw = self.read_bits_big(&chars, &mut i, m)?;
+                    let mode = self.read_bits_small(&chars, &mut i, 1)?;
+                    let param = if mode == 0 {
+                        mask_low(param_raw, d)
+                    } else {
+                        mask_low(param_raw, a)
+                    };
+                    instructions.push(Instruction::Ifz { reg, param, mode });
                 }
+
+                // OUT: 101 <parameter:M> <mode1:2> <mode2:1>
                 5 => {
-                    // OUT: 101 parameter mode1 mode2
-                    if i + bw + 2 + 1 > chars.len() {
-                        return Err(anyhow!("Incomplete OUT instruction at bit {}", i));
-                    }
-                    let param = self.read_bits(&chars, &mut i, bw)?;
-                    let mode1 = self.read_bits(&chars, &mut i, 2)?;
-                    let mode2 = self.read_bits(&chars, &mut i, 1)?;
+                    let param_raw = self.read_bits_big(&chars, &mut i, m)?;
+                    let mode1 = self.read_bits_small(&chars, &mut i, 2)?;
+                    let mode2 = self.read_bits_small(&chars, &mut i, 1)?;
+                    let param = if mode2 == 0 {
+                        mask_low(param_raw, d)
+                    } else {
+                        mask_low(param_raw, a)
+                    };
                     instructions.push(Instruction::Out {
                         param,
-                        mode1: mode1 as u8,
-                        mode2: mode2 as u8,
+                        mode1,
+                        mode2,
                     });
                 }
+
+                // INP: 110 <register:A> <mode:2>
                 6 => {
-                    // INP: 110 register mode
-                    if i + bw + 2 > chars.len() {
-                        return Err(anyhow!("Incomplete INP instruction at bit {}", i));
-                    }
-                    let reg = self.read_bits(&chars, &mut i, bw)?;
-                    let mode = self.read_bits(&chars, &mut i, 2)?;
-                    instructions.push(Instruction::Inp {
-                        reg,
-                        mode: mode as u8,
-                    });
+                    let reg = self.read_bits_big(&chars, &mut i, a)?;
+                    let mode = self.read_bits_small(&chars, &mut i, 2)?;
+                    instructions.push(Instruction::Inp { reg, mode });
                 }
+
+                // SYS: 111 <parameter:M> <mode1:1> <mode2:1>
                 7 => {
-                    // SYS: 111 parameter mode
-                    if i + bw + 1 > chars.len() {
-                        return Err(anyhow!("Incomplete SYS instruction at bit {}", i));
-                    }
-                    let param = self.read_bits(&chars, &mut i, bw)?;
-                    let mode = self.read_bits(&chars, &mut i, 1)?;
+                    let param_raw = self.read_bits_big(&chars, &mut i, m)?;
+                    let mode1 = self.read_bits_small(&chars, &mut i, 1)?;
+                    let mode2 = self.read_bits_small(&chars, &mut i, 1)?;
+                    let param = if mode2 == 0 {
+                        mask_low(param_raw, d)
+                    } else {
+                        mask_low(param_raw, a)
+                    };
                     instructions.push(Instruction::Sys {
                         param,
-                        mode: mode as u8,
+                        mode1,
+                        mode2,
                     });
                 }
-                _ => return Err(anyhow!("Unknown opcode: {}", opcode)),
+
+                _ => unreachable!(),
             }
         }
 
         Ok((instructions, labels))
     }
 
-    // Read a specified number of bits from the character array
-    fn read_bits(&self, chars: &[char], pos: &mut usize, count: usize) -> Result<u64> {
+    fn read_bits_small(
+        &self,
+        chars: &[char],
+        pos: &mut usize,
+        count: usize,
+    ) -> Result<u8> {
         if *pos + count > chars.len() {
-            return Err(anyhow!("Not enough bits remaining at position {}", *pos));
+            return Err(anyhow!(
+                "Not enough bits remaining at position {}",
+                *pos
+            ));
         }
 
-        let mut value = 0u64;
+        let mut value = 0u8;
         for _ in 0..count {
             let ch = chars[*pos];
+            value <<= 1;
             if ch == '1' {
-                value = (value << 1) | 1;
-            } else if ch == '0' {
-                value <<= 1;
-            } else {
+                value |= 1;
+            } else if ch != '0' {
                 return Err(anyhow!(
                     "Invalid binary character: '{}' at position {}",
                     ch,
@@ -363,6 +487,48 @@ impl Interpreter {
             }
             *pos += 1;
         }
+
         Ok(value)
+    }
+
+    fn read_bits_big(
+        &self,
+        chars: &[char],
+        pos: &mut usize,
+        count: usize,
+    ) -> Result<BigUint> {
+        if *pos + count > chars.len() {
+            return Err(anyhow!(
+                "Not enough bits remaining at position {}",
+                *pos
+            ));
+        }
+
+        let mut value = BigUint::zero();
+        for _ in 0..count {
+            let ch = chars[*pos];
+            value <<= 1u32;
+            if ch == '1' {
+                value += 1u32;
+            } else if ch != '0' {
+                return Err(anyhow!(
+                    "Invalid binary character: '{}' at position {}",
+                    ch,
+                    *pos
+                ));
+            }
+            *pos += 1;
+        }
+
+        Ok(value)
+    }
+}
+
+fn mask_low(value: BigUint, bits: usize) -> BigUint {
+    if bits == 0 {
+        BigUint::zero()
+    } else {
+        let mask = (BigUint::one() << (bits as u32)) - BigUint::one();
+        value & mask
     }
 }
